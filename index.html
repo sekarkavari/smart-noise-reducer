@@ -1,0 +1,450 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Noise Reducer V2.4</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 20px;
+  background: #080e1d;
+  color: #fff;
+  font-family: Arial, sans-serif;
+}
+
+.container {
+  max-width: 650px;
+  margin: auto;
+}
+
+h1 {
+  font-size: 28px;
+  text-align: center;
+}
+
+.card {
+  background: #19263d;
+  padding: 22px;
+  border-radius: 22px;
+  margin: 20px 0;
+}
+
+label {
+  display: block;
+  margin: 16px 0 8px;
+  color: #d0d9eb;
+}
+
+select, button {
+  width: 100%;
+  padding: 15px;
+  border: 0;
+  border-radius: 12px;
+  font-size: 16px;
+  margin: 7px 0;
+}
+
+select {
+  background: #293b59;
+  color: white;
+}
+
+input[type="range"] {
+  width: 100%;
+  accent-color: #819cff;
+}
+
+input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+}
+
+.start {
+  background: #7895ff;
+  color: #071329;
+  font-weight: bold;
+  font-size: 19px;
+}
+
+.stop {
+  background: #ed777b;
+  color: #170909;
+  font-weight: bold;
+  font-size: 19px;
+}
+
+#status {
+  color: #70e5ad;
+  font-weight: bold;
+  overflow-wrap: anywhere;
+}
+
+.info {
+  color: #b9c7dd;
+  line-height: 1.7;
+}
+
+.value {
+  color: #91aaff;
+  font-weight: bold;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h1>Smart Noise Reducer V2.4</h1>
+
+<div class="card">
+
+<h2>Microphone Settings</h2>
+
+<label>Microphone Input</label>
+<select id="micSelect">
+<option value="">Default microphone</option>
+</select>
+
+<label>
+<input type="checkbox" id="noise" checked>
+ Noise Suppression
+</label>
+
+<label>
+<input type="checkbox" id="echo" checked>
+ Echo Cancellation
+</label>
+
+<label>
+<input type="checkbox" id="agc" checked>
+ Automatic Gain Control
+</label>
+
+</div>
+
+<div class="card">
+
+<h2>180° Phase Inversion</h2>
+
+<label>
+<input type="checkbox" id="invert">
+ Enable 180° Phase Inversion
+</label>
+
+<p class="info">
+When enabled, the audio signal polarity is reversed
+by multiplying the signal by -1.
+</p>
+
+</div>
+
+<div class="card">
+
+<h2>Output Settings</h2>
+
+<label>Audio Output Device</label>
+<select id="speakerSelect">
+<option value="">Default phone speaker</option>
+</select>
+
+<label>
+Output Volume:
+<span class="value" id="volumeText">50%</span>
+</label>
+
+<input type="range" id="volume"
+min="0" max="100" value="50">
+
+</div>
+
+<div class="card">
+
+<h2>Live Audio</h2>
+
+<p>Status: <span id="status">STOPPED</span></p>
+
+<button class="start" id="start">
+▶ START PROCESSING
+</button>
+
+<button class="stop" id="stop">
+■ STOP
+</button>
+
+<audio id="player" autoplay playsinline></audio>
+
+</div>
+
+<div class="card info">
+
+<h2>Information</h2>
+
+<p>
+Live microphone audio is processed using the
+Web Audio API.
+</p>
+
+<p>
+Phase inversion reverses waveform polarity.
+It does not remove environmental noise by itself.
+</p>
+
+<p>
+Use headphones while testing to avoid audio feedback.
+Phone speaker monitoring can create a feedback loop.
+</p>
+
+<p>
+Browser and hardware audio latency cannot be eliminated
+completely.
+</p>
+
+</div>
+</div>
+
+<script>
+const micSelect = document.getElementById("micSelect");
+const speakerSelect = document.getElementById("speakerSelect");
+const statusText = document.getElementById("status");
+const player = document.getElementById("player");
+
+let audioContext = null;
+let micStream = null;
+let source = null;
+let gainNode = null;
+let outputStream = null;
+let outputNode = null;
+
+let running = false;
+
+const startButton = document.getElementById("start");
+const stopButton = document.getElementById("stop");
+
+function setStatus(message) {
+  statusText.textContent = message;
+}
+
+async function loadDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+
+  try {
+    const devices =
+      await navigator.mediaDevices.enumerateDevices();
+
+    micSelect.innerHTML =
+      '<option value="">Default microphone</option>';
+
+    speakerSelect.innerHTML =
+      '<option value="">Default audio output</option>';
+
+    devices.forEach(device => {
+      const option = document.createElement("option");
+
+      if (device.kind === "audioinput") {
+        option.value = device.deviceId;
+        option.textContent =
+          device.label || "Microphone";
+        micSelect.appendChild(option);
+      }
+
+      if (device.kind === "audiooutput") {
+        option.value = device.deviceId;
+        option.textContent =
+          device.label || "Audio output";
+        speakerSelect.appendChild(option);
+      }
+    });
+  } catch (error) {
+    console.error("Device list:", error);
+  }
+}
+
+function updateGain() {
+  if (!gainNode) return;
+
+  const volume =
+    Number(document.getElementById("volume").value) / 100;
+
+  const inverted =
+    document.getElementById("invert").checked;
+
+  gainNode.gain.setTargetAtTime(
+    volume * (inverted ? -1 : 1),
+    audioContext.currentTime,
+    0.005
+  );
+}
+
+async function startProcessing() {
+  if (running) return;
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus("Microphone API unavailable. Use HTTPS.");
+    return;
+  }
+
+  try {
+    setStatus("Requesting microphone...");
+
+    const selectedMic = micSelect.value;
+
+    const constraints = {
+      audio: {
+        deviceId: selectedMic
+          ? { exact: selectedMic }
+          : undefined,
+
+        noiseSuppression:
+          document.getElementById("noise").checked,
+
+        echoCancellation:
+          document.getElementById("echo").checked,
+
+        autoGainControl:
+          document.getElementById("agc").checked,
+
+        channelCount: 1
+      }
+    };
+
+    micStream =
+      await navigator.mediaDevices.getUserMedia(constraints);
+
+    const AudioContextClass =
+      window.AudioContext || window.webkitAudioContext;
+
+    audioContext = new AudioContextClass({
+      latencyHint: "interactive"
+    });
+
+    await audioContext.resume();
+
+    source =
+      audioContext.createMediaStreamSource(micStream);
+
+    gainNode = audioContext.createGain();
+
+    outputStream =
+      audioContext.createMediaStreamDestination();
+
+    source.connect(gainNode);
+    gainNode.connect(outputStream);
+
+    outputNode = outputStream.stream;
+
+    player.srcObject = outputNode;
+
+    if (typeof player.setSinkId === "function" &&
+        speakerSelect.value) {
+      await player.setSinkId(speakerSelect.value);
+    }
+
+    updateGain();
+
+    await player.play();
+
+    running = true;
+
+    setStatus("RUNNING - LIVE AUDIO");
+
+    await loadDevices();
+
+  } catch (error) {
+    console.error(error);
+
+    await stopProcessing();
+
+    if (error.name === "NotAllowedError") {
+      setStatus("Microphone permission denied");
+    } else if (error.name === "NotFoundError") {
+      setStatus("Microphone not found");
+    } else {
+      setStatus(error.name + ": " + error.message);
+    }
+  }
+}
+
+async function stopProcessing() {
+  running = false;
+
+  player.pause();
+  player.srcObject = null;
+
+  if (micStream) {
+    micStream.getTracks().forEach(track => track.stop());
+    micStream = null;
+  }
+
+  if (audioContext) {
+    try {
+      await audioContext.close();
+    } catch (error) {
+      console.error(error);
+    }
+    audioContext = null;
+  }
+
+  source = null;
+  gainNode = null;
+  outputStream = null;
+  outputNode = null;
+
+  setStatus("STOPPED");
+}
+
+startButton.addEventListener("click", startProcessing);
+stopButton.addEventListener("click", stopProcessing);
+
+document.getElementById("volume")
+  .addEventListener("input", event => {
+    document.getElementById("volumeText").textContent =
+      event.target.value + "%";
+
+    updateGain();
+  });
+
+document.getElementById("invert")
+  .addEventListener("change", updateGain);
+
+speakerSelect.addEventListener("change", async () => {
+  if (!running) return;
+
+  try {
+    if (typeof player.setSinkId !== "function") {
+      setStatus("Output selection unsupported by browser");
+      return;
+    }
+
+    await player.setSinkId(
+      speakerSelect.value || ""
+    );
+
+    setStatus("Output device changed");
+  } catch (error) {
+    setStatus("Could not change output device");
+  }
+});
+
+navigator.mediaDevices?.addEventListener?.(
+  "devicechange",
+  loadDevices
+);
+
+loadDevices();
+
+window.addEventListener("pagehide", () => {
+  stopProcessing();
+});
+</script>
+
+</body>
+</html>
